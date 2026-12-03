@@ -74,7 +74,10 @@ class OpenAIProvider:
         description: str | None = None,
         **kwargs,
     ) -> ResponseT:
-        from openai import BadRequestError
+        try:
+            from openai import BadRequestError
+        except ImportError:
+            BadRequestError = None  # type: ignore[assignment,misc]
 
         content: list = []
         if user_prompt:
@@ -96,6 +99,33 @@ class OpenAIProvider:
         req: dict = {"model": self._model, "messages": messages}
         if self._reasoning_effort:
             req["reasoning_effort"] = self._reasoning_effort
+
+        if BadRequestError is None:
+            # Zero-dependency fallback via built-in httpx if `openai` extra is not installed
+            import httpx
+
+            schema_json = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
+            sys_prompt = (
+                (description or "")
+                + f"\n\nReturn ONLY a valid JSON object matching this JSON schema:\n{schema_json}"
+            )
+            req["messages"] = [{"role": "system", "content": sys_prompt}, messages[-1]]
+            req["response_format"] = {"type": "json_object"}
+            base = (self._base_url or "https://api.openai.com/v1").rstrip("/")
+            async with httpx.AsyncClient(timeout=60.0) as http_client:
+                resp = await http_client.post(
+                    f"{base}/chat/completions",
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    json=req,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            self._response = data
+            text = data["choices"][0]["message"].get("content") or ""
+            match = re.search(r"\{[\s\S]*\}", text)
+            if match:
+                return response_schema(**json.loads(match.group(0)))
+            raise ValueError(f"Failed to parse OpenAI structured response: {text[:300]}")
 
         try:
             completion = await self.client.beta.chat.completions.parse(

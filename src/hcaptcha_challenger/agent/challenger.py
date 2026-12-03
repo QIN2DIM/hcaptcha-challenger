@@ -24,7 +24,7 @@ import numpy as np
 from loguru import logger
 from PIL import Image
 from playwright.async_api import Locator, expect, Page, Response, TimeoutError, FrameLocator, Frame
-from pydantic import Field, field_validator, model_validator, SecretStr
+from pydantic import Field, model_validator, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tenacity import retry, stop_after_attempt, wait_fixed
 
@@ -37,7 +37,6 @@ from hcaptcha_challenger.models import (
     DEFAULT_SCOT_MODEL,
     DEFAULT_FAST_SHOT_MODEL,
     FastShotModelType,
-    PointCoordinate,
     SpatialPath,
     CaptchaPayload,
     IGNORE_REQUEST_TYPE_LITERAL,
