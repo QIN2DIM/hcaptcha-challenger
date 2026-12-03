@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from typing import List, Tuple
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import matplotlib.pyplot as plt
@@ -317,6 +318,18 @@ class RoboticArm:
     def challenge_selector(self) -> str:
         return self._challenge_selector
 
+    @staticmethod
+    def _is_hcaptcha_challenge_url(url: str) -> bool:
+        if "frame=challenge" not in url:
+            return False
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme == "https"
+            and (host == "hcaptcha.com" or host.endswith(".hcaptcha.com"))
+            and parsed.path.startswith("/captcha/")
+        )
+
     async def get_challenge_frame_locator(self) -> Frame | None:
         for _ in range(6):
             candidate_frame = self._find_challenge_frame_recursive(
@@ -326,15 +339,15 @@ class RoboticArm:
             if candidate_frame:
                 with suppress(Exception):
                     challenge_view = candidate_frame.locator("//div[@class='challenge-view']")
-                    if await challenge_view.is_visible(timeout=500):
+                    if await challenge_view.is_visible():
                         return candidate_frame
 
             try:
                 for frame in self.page.frames:
-                    if "hcaptcha.com/captcha/" in frame.url and "frame=challenge" in frame.url:
+                    if self._is_hcaptcha_challenge_url(frame.url):
                         with suppress(Exception):
                             challenge_view = frame.locator("//div[@class='challenge-view']")
-                            if await challenge_view.is_visible(timeout=300):
+                            if await challenge_view.is_visible():
                                 return frame
             except Exception as e:
                 logger.error(f"Error finding all iframes: {e}")
@@ -353,11 +366,7 @@ class RoboticArm:
         candidate_frames = []
 
         for child_frame in frame.child_frames:
-            if (
-                not child_frame.child_frames
-                and "hcaptcha.com/captcha/" in child_frame.url
-                and "frame=challenge" in child_frame.url
-            ):
+            if not child_frame.child_frames and self._is_hcaptcha_challenge_url(child_frame.url):
                 candidate_frames.append(child_frame)
             else:
                 found_in_child = self._find_challenge_frame_recursive(
@@ -584,11 +593,14 @@ class RoboticArm:
 
     async def challenge_image_label_binary(self):
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return
         crumb_count = await self.check_crumb_count()
         cache_key = self.config.create_cache_key(self.captcha_payload)
 
         for cid in range(crumb_count):
-            await self._wait_for_all_loaders_complete()
+            if not await self._wait_for_all_loaders_complete():
+                return
 
             # Get challenge-view
             challenge_view = frame_challenge.locator("//div[@class='challenge-view']")
@@ -623,6 +635,8 @@ class RoboticArm:
 
     async def challenge_image_drag_drop(self, job_type: ChallengeTypeEnum):
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return
         crumb_count = await self.check_crumb_count()
         cache_key = self.config.create_cache_key(self.captcha_payload)
 
@@ -653,6 +667,8 @@ class RoboticArm:
 
     async def challenge_image_label_select(self, job_type: ChallengeTypeEnum):
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return
         crumb_count = await self.check_crumb_count()
         cache_key = self.config.create_cache_key(self.captcha_payload)
 
@@ -797,7 +813,7 @@ class AgentV:
             except Exception as err:
                 logger.exception(err)
 
-    async def _review_challenge_type(self) -> RequestType | ChallengeTypeEnum:
+    async def _review_challenge_type(self) -> RequestType | ChallengeTypeEnum | None:
         try:
             self._captcha_payload = await asyncio.wait_for(
                 self._captcha_payload_queue.get(), timeout=30.0
