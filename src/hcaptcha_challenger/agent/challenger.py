@@ -4,6 +4,7 @@
 # GitHub     : https://github.com/QIN2DIM
 # Description:
 import asyncio
+import io
 import json
 import math
 import os
@@ -13,15 +14,17 @@ from asyncio import Queue
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from typing import List, Tuple
 from uuid import uuid4
 
 import matplotlib.pyplot as plt
 import msgpack
+import numpy as np
 from loguru import logger
+from PIL import Image
 from playwright.async_api import Locator, expect, Page, Response, TimeoutError, FrameLocator, Frame
-from pydantic import Field, field_validator, SecretStr
+from pydantic import Field, field_validator, model_validator, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tenacity import retry, stop_after_attempt, wait_fixed
 
@@ -34,6 +37,7 @@ from hcaptcha_challenger.models import (
     DEFAULT_SCOT_MODEL,
     DEFAULT_FAST_SHOT_MODEL,
     FastShotModelType,
+    PointCoordinate,
     SpatialPath,
     CaptchaPayload,
     IGNORE_REQUEST_TYPE_LITERAL,
@@ -47,6 +51,7 @@ from hcaptcha_challenger.tools import (
     SpatialPathReasoner,
     SpatialPointReasoner,
 )
+from hcaptcha_challenger.tools.internal.providers import OpenAIProvider
 
 
 def _generate_bezier_trajectory(
@@ -121,6 +126,41 @@ class AgentConfig(BaseSettings):
     GEMINI_API_KEY: SecretStr = Field(
         default_factory=lambda: SecretStr(os.environ.get("GEMINI_API_KEY", "")),
         description="Create API Key https://aistudio.google.com/app/apikey",
+    )
+
+    LLM_PROVIDER: Literal["gemini", "openai"] = Field(
+        default="gemini",
+        description="LLM provider backend to use ('gemini' or 'openai')",
+    )
+    OPENAI_API_KEY: SecretStr = Field(
+        default_factory=lambda: SecretStr(os.environ.get("OPENAI_API_KEY", "")),
+        description="OpenAI API key when LLM_PROVIDER='openai'",
+    )
+    OPENAI_BASE_URL: str | None = Field(
+        default_factory=lambda: os.environ.get("OPENAI_BASE_URL"),
+        description="Optional custom base URL for OpenAI-compatible APIs",
+    )
+    OPENAI_MODEL: str = Field(
+        default="gpt-4.1",
+        description="OpenAI model name when LLM_PROVIDER='openai'",
+    )
+    OPENAI_REASONING_EFFORT: Literal["low", "medium", "high"] | None = Field(
+        default=None,
+        description="Optional reasoning_effort ('low', 'medium', 'high') for OpenAI reasoning models",
+    )
+
+    ANIMATION_COMPOSITE_FRAMES: int = Field(
+        default=1,
+        ge=1,
+        le=60,
+        description="Number of challenge-view frames to composite via per-pixel max HSV saturation "
+        "to capture fading targets on animated video/webm canvas challenges (1 = single screenshot)",
+    )
+    ANIMATION_FRAME_INTERVAL_MS: int = Field(
+        default=220,
+        ge=20,
+        le=2000,
+        description="Interval in milliseconds between frames when ANIMATION_COMPOSITE_FRAMES > 1",
     )
 
     cache_dir: Path = Path("tmp/.cache")
@@ -201,28 +241,23 @@ class AgentConfig(BaseSettings):
     )
     skills_update_branch: str = Field(default="main", description="GitHub branch for skills update")
 
-    @field_validator('GEMINI_API_KEY', mode="before")
-    @classmethod
-    def validate_api_key(cls, v: Any) -> str:
-        """
-        Validates that the GEMINI_API_KEY is not empty.
-
-        Args:
-            v: The API key value to validate
-
-        Returns:
-            The validated API key
-
-        Raises:
-            ValueError: If the API key is empty
-        """
-        if not v or not isinstance(v, str):
-            raise ValueError(
-                "GEMINI_API_KEY is required but not provided. "
-                "Please either pass it directly or set the GEMINI_API_KEY environment variable."
-                "Create API Key -> https://aistudio.google.com/app/apikey"
-            )
-        return v
+    @model_validator(mode="after")
+    def validate_api_key(self):
+        """Validates that the required provider API key is present."""
+        if self.LLM_PROVIDER == "openai":
+            if not self.OPENAI_API_KEY or not self.OPENAI_API_KEY.get_secret_value():
+                raise ValueError(
+                    "OPENAI_API_KEY is required when LLM_PROVIDER='openai'. "
+                    "Please pass it directly or set the OPENAI_API_KEY environment variable."
+                )
+        else:
+            if not self.GEMINI_API_KEY or not self.GEMINI_API_KEY.get_secret_value():
+                raise ValueError(
+                    "GEMINI_API_KEY is required when LLM_PROVIDER='gemini'. "
+                    "Please either pass it directly or set the GEMINI_API_KEY environment variable. "
+                    "Create API Key -> https://aistudio.google.com/app/apikey"
+                )
+        return self
 
     @property
     def spatial_grid_cache(self):
@@ -285,21 +320,34 @@ class RoboticArm:
         self.config = config
         self._debug = config.enable_challenger_debug
 
+        custom_provider = None
+        if self.config.LLM_PROVIDER == "openai":
+            custom_provider = OpenAIProvider(
+                api_key=self.config.OPENAI_API_KEY.get_secret_value(),
+                model=self.config.OPENAI_MODEL,
+                base_url=self.config.OPENAI_BASE_URL,
+                reasoning_effort=self.config.OPENAI_REASONING_EFFORT,
+            )
+
         self._challenge_router = ChallengeRouter(
             gemini_api_key=self.config.GEMINI_API_KEY.get_secret_value(),
             model=self.config.CHALLENGE_CLASSIFIER_MODEL,
+            provider=custom_provider,
         )
         self._image_classifier = ImageClassifier(
             gemini_api_key=self.config.GEMINI_API_KEY.get_secret_value(),
             model=self.config.IMAGE_CLASSIFIER_MODEL,
+            provider=custom_provider,
         )
         self._spatial_path_reasoner = SpatialPathReasoner(
             gemini_api_key=self.config.GEMINI_API_KEY.get_secret_value(),
             model=self.config.SPATIAL_PATH_REASONER_MODEL,
+            provider=custom_provider,
         )
         self._spatial_point_reasoner = SpatialPointReasoner(
             gemini_api_key=self.config.GEMINI_API_KEY.get_secret_value(),
             model=self.config.SPATIAL_POINT_REASONER_MODEL,
+            provider=custom_provider,
         )
         self._skill_manager = SkillManager(agent_config=config)
         self.signal_crumb_count: int | None = None
@@ -496,11 +544,43 @@ class RoboticArm:
     async def _capture_spatial_mapping(
         self, frame_challenge: FrameLocator | Frame, cache_key: Path, crumb_id: int | str
     ):
-        # Capture challenge-view
+        # Capture challenge-view (single frame or multi-frame max-saturation composite for animated WebM canvases)
         challenge_view = frame_challenge.locator("//div[@class='challenge-view']")
         challenge_screenshot = cache_key.joinpath(f"{cache_key.name}_{crumb_id}_challenge_view.png")
         challenge_screenshot.parent.mkdir(parents=True, exist_ok=True)
-        await challenge_view.screenshot(type="png", path=challenge_screenshot)
+
+        n_frames = self.config.ANIMATION_COMPOSITE_FRAMES
+        if n_frames > 1:
+            raw_frames: List[bytes] = []
+            for _ in range(n_frames):
+                with suppress(Exception):
+                    raw_frames.append(await challenge_view.screenshot(type="png"))
+                await self.page.wait_for_timeout(self.config.ANIMATION_FRAME_INTERVAL_MS)
+            arrs = []
+            for raw_bytes in raw_frames:
+                with suppress(Exception):
+                    arrs.append(
+                        np.asarray(Image.open(io.BytesIO(raw_bytes)).convert("RGB"), dtype=np.uint8)
+                    )
+            if arrs:
+                h = min(a.shape[0] for a in arrs)
+                w = min(a.shape[1] for a in arrs)
+                stack = np.stack([a[:h, :w] for a in arrs], axis=0)
+                sat = np.stack(
+                    [
+                        np.asarray(Image.fromarray(stack[t]).convert("HSV"))[..., 1]
+                        for t in range(stack.shape[0])
+                    ],
+                    axis=0,
+                )
+                best = np.argmax(sat, axis=0)
+                ti, tj = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+                comp = stack[best, ti, tj]
+                Image.fromarray(comp).save(challenge_screenshot)
+            else:
+                await challenge_view.screenshot(type="png", path=challenge_screenshot)
+        else:
+            await challenge_view.screenshot(type="png", path=challenge_screenshot)
 
         challenge_view = frame_challenge.locator("//div[@class='challenge-view']")
         bbox = await challenge_view.bounding_box()
@@ -670,8 +750,22 @@ class RoboticArm:
                 path=cache_key.joinpath(f"{cache_key.name}_{cid}_model_answer.json")
             )
 
+            bbox = await frame_challenge.locator("//div[@class='challenge-view']").bounding_box()
             for point in response.points:
-                await self.page.mouse.click(point.x, point.y, delay=180)
+                px, py = point.x, point.y
+                if bbox:
+                    inside = (
+                        bbox["x"] - 5 <= px <= bbox["x"] + bbox["width"] + 5
+                        and bbox["y"] - 5 <= py <= bbox["y"] + bbox["height"] + 5
+                    )
+                    if not inside:
+                        if 0 <= px <= bbox["width"] and 0 <= py <= bbox["height"]:
+                            px = int(round(bbox["x"] + px))
+                            py = int(round(bbox["y"] + py))
+                        elif 0 <= px <= 1000 and 0 <= py <= 1000:
+                            px = int(round(bbox["x"] + (px / 1000.0) * bbox["width"]))
+                            py = int(round(bbox["y"] + (py / 1000.0) * bbox["height"]))
+                await self.page.mouse.click(px, py, delay=180)
                 await self.page.wait_for_timeout(500)
 
             # {{< Verify >}}
