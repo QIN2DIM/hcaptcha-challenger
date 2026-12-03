@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Literal, List, Dict, Any, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # Known Unicode homoglyphs mapping (legacy, kept for reference)
 BAD_CODE = {
@@ -294,12 +294,47 @@ class ChallengeRouterResult(BaseModel):
     challenge_type: ChallengeTypeEnum
 
 
+def _coerce_int(val: Any) -> int:
+    if isinstance(val, dict):
+        for k in ("value", "val", "coord", "x", "y", "row", "col"):
+            if k in val:
+                return int(val[k])
+        if len(val) == 1:
+            return int(next(iter(val.values())))
+    return int(val)
+
+
 class BoundingBoxCoordinate(BaseModel):
     box_2d: List[int] = Field(
         description="It can only be in planar coordinate format, e.g. [0,2] for the 3rd element in the first row",
         min_length=2,
         max_length=2,
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_box_2d_input(cls, data: Any) -> Any:
+        if isinstance(data, (list, tuple)) and len(data) == 2:
+            return {"box_2d": [_coerce_int(data[0]), _coerce_int(data[1])]}
+        if isinstance(data, dict):
+            raw = data.get("box_2d")
+            if isinstance(raw, dict):
+                r = raw.get("row", raw.get("x", raw.get("y", 0)))
+                c = raw.get("col", raw.get("y", raw.get("x", 0)))
+                return {"box_2d": [_coerce_int(r), _coerce_int(c)]}
+            if isinstance(raw, (list, tuple)):
+                if len(raw) == 1 and isinstance(raw[0], dict):
+                    d0 = raw[0]
+                    r = d0.get("row", d0.get("x", 0))
+                    c = d0.get("col", d0.get("y", 0))
+                    return {"box_2d": [_coerce_int(r), _coerce_int(c)]}
+                if len(raw) == 2:
+                    return {"box_2d": [_coerce_int(raw[0]), _coerce_int(raw[1])]}
+            if "box_2d" not in data and ("row" in data or "x" in data):
+                r = data.get("row", data.get("x", 0))
+                c = data.get("col", data.get("y", 0))
+                return {"box_2d": [_coerce_int(r), _coerce_int(c)]}
+        return data
 
     def model_post_init(self, context: Any, /) -> None:
         val_for_x = self.box_2d[0]
@@ -373,6 +408,18 @@ class ImageBinaryChallenge(BaseModel):
 class PointCoordinate(BaseModel):
     x: int
     y: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_point_input(cls, data: Any) -> Any:
+        if isinstance(data, (list, tuple)) and len(data) == 2:
+            return {"x": _coerce_int(data[0]), "y": _coerce_int(data[1])}
+        if isinstance(data, dict) and ("x" in data or "y" in data):
+            return {
+                "x": _coerce_int(data.get("x", 0)),
+                "y": _coerce_int(data.get("y", 0)),
+            }
+        return data
 
 
 class ImageAreaSelectChallenge(BaseModel):

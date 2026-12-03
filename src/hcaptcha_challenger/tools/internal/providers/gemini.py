@@ -58,6 +58,16 @@ class GeminiProvider:
         """Lazy-initialize the Gemini client."""
         if self._client is None:
             self._client = genai.Client(api_key=self._api_key)
+            api_client = getattr(self._client, "_api_client", None)
+            if api_client is not None:
+                orig_aclose = getattr(api_client, "aclose", None)
+                if callable(orig_aclose):
+
+                    async def _safe_aclose() -> None:
+                        if getattr(api_client, "_async_httpx_client", None) is not None:
+                            await orig_aclose()
+
+                    setattr(api_client, "aclose", _safe_aclose)
         return self._client
 
     @property
