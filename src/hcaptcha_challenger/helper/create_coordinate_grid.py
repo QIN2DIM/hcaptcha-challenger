@@ -109,7 +109,7 @@ def _create_adaptive_contrast_grid(
     # Get the RGBA buffer from the figure
     buf = fig.canvas.buffer_rgba()  # type: ignore[attr-defined]
     img_with_grid = np.frombuffer(buf, dtype=np.uint8)
-    img_with_grid = img_with_grid.reshape(fig.canvas.get_width_height()[::-1] + (4,))
+    img_with_grid = img_with_grid.reshape(fig.canvas.get_width_height(physical=True)[::-1] + (4,))
 
     plt.close(fig)
 
@@ -220,7 +220,7 @@ def create_coordinate_grid(
     # Get the RGBA buffer from the figure
     buf = fig.canvas.buffer_rgba()  # type: ignore[attr-defined]
     img_with_grid = np.frombuffer(buf, dtype=np.uint8)
-    img_with_grid = img_with_grid.reshape(fig.canvas.get_width_height()[::-1] + (4,))
+    img_with_grid = img_with_grid.reshape(fig.canvas.get_width_height(physical=True)[::-1] + (4,))
 
     # Close the figure to free memory
     plt.close(fig)
