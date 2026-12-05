@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from typing import List, Tuple
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import matplotlib.pyplot as plt
@@ -306,8 +307,18 @@ class RoboticArm:
         self.captcha_payload: CaptchaPayload | None = None
         self._challenge_prompt: str | None = None
 
-        self._checkbox_selector = "//iframe[starts-with(@src,'https://newassets.hcaptcha.com/captcha/v1/') and contains(@src, 'frame=checkbox')]"
-        self._challenge_selector = "//iframe[starts-with(@src,'https://newassets.hcaptcha.com/captcha/v1/') and contains(@src, 'frame=challenge')]"
+        self._checkbox_selector = (
+            "//iframe[(starts-with(@src,'https://newassets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://assets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://hcaptcha.com/captcha/')) "
+            "and contains(@src, 'frame=checkbox')]"
+        )
+        self._challenge_selector = (
+            "//iframe[(starts-with(@src,'https://newassets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://assets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://hcaptcha.com/captcha/')) "
+            "and contains(@src, 'frame=challenge')]"
+        )
 
     @property
     def checkbox_selector(self) -> str:
@@ -317,40 +328,55 @@ class RoboticArm:
     def challenge_selector(self) -> str:
         return self._challenge_selector
 
+    @staticmethod
+    def _is_hcaptcha_frame_url(url: str, frame_kind: str) -> bool:
+        if f"frame={frame_kind}" not in url:
+            return False
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme == "https"
+            and (host == "hcaptcha.com" or host.endswith(".hcaptcha.com"))
+            and parsed.path.startswith("/captcha/")
+        )
+
+    @classmethod
+    def _is_hcaptcha_challenge_url(cls, url: str) -> bool:
+        return cls._is_hcaptcha_frame_url(url, "challenge")
+
+    @classmethod
+    def _is_hcaptcha_checkbox_url(cls, url: str) -> bool:
+        return cls._is_hcaptcha_frame_url(url, "checkbox")
+
     async def get_challenge_frame_locator(self) -> Frame | None:
-        candidate_frame = self._find_challenge_frame_recursive(self.page.main_frame, max_depth=4)
+        for _ in range(6):
+            candidate_frame = self._find_challenge_frame_recursive(
+                self.page.main_frame, max_depth=6
+            )
 
-        if candidate_frame:
-            with suppress(Exception):
-                challenge_view = candidate_frame.locator("//div[@class='challenge-view']")
-                is_visible = await challenge_view.is_visible(timeout=1000)
-
-                if is_visible:
-                    return candidate_frame
-
-        try:
-            challenge_frames = []
-            all_frames = self.page.frames
-            for frame in all_frames:
-                if (
-                    frame.url.startswith("https://newassets.hcaptcha.com/captcha/v1/")
-                    and "frame=challenge" in frame.url
-                ):
-                    challenge_frames.append(frame)
-
-            for frame in challenge_frames:
+            if candidate_frame:
                 with suppress(Exception):
-                    challenge_view = frame.locator("//div[@class='challenge-view']")
+                    challenge_view = candidate_frame.locator("//div[@class='challenge-view']")
                     if await challenge_view.is_visible():
-                        return frame
-        except Exception as e:
-            logger.error(f"Error finding all iframes: {e}")
+                        return candidate_frame
+
+            try:
+                for frame in self.page.frames:
+                    if self._is_hcaptcha_challenge_url(frame.url):
+                        with suppress(Exception):
+                            challenge_view = frame.locator("//div[@class='challenge-view']")
+                            if await challenge_view.is_visible():
+                                return frame
+            except Exception as e:
+                logger.error(f"Error finding all iframes: {e}")
+
+            await self.page.wait_for_timeout(300)
 
         logger.error("Cannot find a valid challenge frame")
         return None
 
     def _find_challenge_frame_recursive(
-        self, frame: Frame, current_depth=0, max_depth=4
+        self, frame: Frame, current_depth=0, max_depth=6
     ) -> Frame | None:
         if current_depth >= max_depth:
             return None
@@ -358,11 +384,7 @@ class RoboticArm:
         candidate_frames = []
 
         for child_frame in frame.child_frames:
-            if (
-                not child_frame.child_frames
-                and child_frame.url.startswith("https://newassets.hcaptcha.com/captcha/v1/")
-                and "frame=challenge" in child_frame.url
-            ):
+            if not child_frame.child_frames and self._is_hcaptcha_challenge_url(child_frame.url):
                 candidate_frames.append(child_frame)
             else:
                 found_in_child = self._find_challenge_frame_recursive(
@@ -408,6 +430,13 @@ class RoboticArm:
         await self.page.mouse.click(center_x, center_y, delay=150)
 
     async def click_checkbox(self):
+        for frame in self.page.frames:
+            if self._is_hcaptcha_checkbox_url(frame.url):
+                checkbox_element = frame.locator("//div[@id='checkbox']")
+                with suppress(Exception):
+                    if await checkbox_element.is_visible():
+                        await self.click_by_mouse(checkbox_element)
+                        return
         checkbox_frame = self.page.frame_locator(self.checkbox_selector)
         checkbox_element = checkbox_frame.locator("//div[@id='checkbox']")
         await self.click_by_mouse(checkbox_element)
@@ -415,6 +444,8 @@ class RoboticArm:
     async def refresh_challenge(self):
         try:
             refresh_frame = await self.get_challenge_frame_locator()
+            if refresh_frame is None:
+                return
             refresh_element = refresh_frame.locator("//div[@class='refresh button']")
             await self.click_by_mouse(refresh_element)
         except TimeoutError as err:
@@ -429,6 +460,8 @@ class RoboticArm:
         # Determine the number of tasks based on DOM
         await self.page.wait_for_timeout(500)
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return 1
         crumbs = frame_challenge.locator("//div[@class='Crumb']")
         with suppress(Exception):
             crumbs_count = await crumbs.count()
@@ -441,6 +474,8 @@ class RoboticArm:
             await self.page.wait_for_selector(self.challenge_selector, timeout=1000)
 
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return None
 
         samples = frame_challenge.locator("//div[@class='task-image']")
         count = await samples.count()
@@ -461,6 +496,8 @@ class RoboticArm:
     async def _wait_for_all_loaders_complete(self):
         """Wait for all loading indicators to complete (become invisible)"""
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return False
 
         await self.page.wait_for_timeout(self.config.WAIT_FOR_CHALLENGE_VIEW_TO_RENDER_MS)
 
@@ -581,11 +618,14 @@ class RoboticArm:
 
     async def challenge_image_label_binary(self):
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return
         crumb_count = await self.check_crumb_count()
         cache_key = self.config.create_cache_key(self.captcha_payload)
 
         for cid in range(crumb_count):
-            await self._wait_for_all_loaders_complete()
+            if not await self._wait_for_all_loaders_complete():
+                return
 
             # Get challenge-view
             challenge_view = frame_challenge.locator("//div[@class='challenge-view']")
@@ -620,6 +660,8 @@ class RoboticArm:
 
     async def challenge_image_drag_drop(self, job_type: ChallengeTypeEnum):
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return
         crumb_count = await self.check_crumb_count()
         cache_key = self.config.create_cache_key(self.captcha_payload)
 
@@ -650,6 +692,8 @@ class RoboticArm:
 
     async def challenge_image_label_select(self, job_type: ChallengeTypeEnum):
         frame_challenge = await self.get_challenge_frame_locator()
+        if frame_challenge is None:
+            return
         crumb_count = await self.check_crumb_count()
         cache_key = self.config.create_cache_key(self.captcha_payload)
 
@@ -794,7 +838,7 @@ class AgentV:
             except Exception as err:
                 logger.exception(err)
 
-    async def _review_challenge_type(self) -> RequestType | ChallengeTypeEnum:
+    async def _review_challenge_type(self) -> RequestType | ChallengeTypeEnum | None:
         try:
             self._captcha_payload = await asyncio.wait_for(
                 self._captcha_payload_queue.get(), timeout=30.0
@@ -845,6 +889,9 @@ class AgentV:
 
     async def _solve_captcha(self):
         challenge_type = await self._review_challenge_type()
+        if challenge_type is None:
+            logger.warning("Challenge type could not be determined (challenge frame not visible)")
+            return
         logger.debug(
             f"Start Challenge - type={challenge_type.value} count={self.robotic_arm.signal_crumb_count}"
         )
