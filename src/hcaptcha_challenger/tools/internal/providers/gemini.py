@@ -6,6 +6,7 @@ This provider wraps the google-genai SDK to provide image-based content generati
 """
 
 import asyncio
+from contextlib import suppress
 import json
 from pathlib import Path
 from typing import List, Type, TypeVar, cast
@@ -58,6 +59,16 @@ class GeminiProvider:
         """Lazy-initialize the Gemini client."""
         if self._client is None:
             self._client = genai.Client(api_key=self._api_key)
+            api_client = getattr(self._client, "_api_client", None)
+            if api_client is not None:
+                orig_aclose = getattr(api_client, "aclose", None)
+                if callable(orig_aclose):
+
+                    async def _safe_aclose() -> None:
+                        with suppress(AttributeError):
+                            await orig_aclose()
+
+                    setattr(api_client, "aclose", _safe_aclose)
         return self._client
 
     @property

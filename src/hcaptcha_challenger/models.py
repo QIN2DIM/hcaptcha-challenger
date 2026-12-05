@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Literal, List, Dict, Any, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # Known Unicode homoglyphs mapping (legacy, kept for reference)
 BAD_CODE = {
@@ -294,12 +294,54 @@ class ChallengeRouterResult(BaseModel):
     challenge_type: ChallengeTypeEnum
 
 
+def _coerce_coord_value(val: Any) -> Any:
+    if isinstance(val, dict):
+        for k in ("value", "val", "coord", "x", "y", "row", "col"):
+            if k in val:
+                return val[k]
+        if len(val) == 1:
+            return next(iter(val.values()))
+    return val
+
+
+def _extract_2d_pair(mapping: dict) -> list[Any] | None:
+    if "row" in mapping and "col" in mapping:
+        return [_coerce_coord_value(mapping["row"]), _coerce_coord_value(mapping["col"])]
+    if "x" in mapping and "y" in mapping:
+        return [_coerce_coord_value(mapping["x"]), _coerce_coord_value(mapping["y"])]
+    return None
+
+
 class BoundingBoxCoordinate(BaseModel):
     box_2d: List[int] = Field(
         description="It can only be in planar coordinate format, e.g. [0,2] for the 3rd element in the first row",
         min_length=2,
         max_length=2,
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_box_2d_input(cls, data: Any) -> Any:
+        if isinstance(data, (list, tuple)) and len(data) == 2:
+            return {"box_2d": [_coerce_coord_value(data[0]), _coerce_coord_value(data[1])]}
+        if isinstance(data, dict):
+            raw = data.get("box_2d")
+            if isinstance(raw, dict):
+                pair = _extract_2d_pair(raw)
+                if pair is not None:
+                    return {"box_2d": pair}
+            if isinstance(raw, (list, tuple)):
+                if len(raw) == 1 and isinstance(raw[0], dict):
+                    pair = _extract_2d_pair(raw[0])
+                    if pair is not None:
+                        return {"box_2d": pair}
+                if len(raw) == 2:
+                    return {"box_2d": [_coerce_coord_value(raw[0]), _coerce_coord_value(raw[1])]}
+            if "box_2d" not in data:
+                pair = _extract_2d_pair(data)
+                if pair is not None:
+                    return {"box_2d": pair}
+        return data
 
     def model_post_init(self, context: Any, /) -> None:
         val_for_x = self.box_2d[0]
@@ -373,6 +415,18 @@ class ImageBinaryChallenge(BaseModel):
 class PointCoordinate(BaseModel):
     x: int
     y: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_point_input(cls, data: Any) -> Any:
+        if isinstance(data, (list, tuple)) and len(data) == 2:
+            return {"x": _coerce_coord_value(data[0]), "y": _coerce_coord_value(data[1])}
+        if isinstance(data, dict) and "x" in data and "y" in data:
+            return {
+                "x": _coerce_coord_value(data["x"]),
+                "y": _coerce_coord_value(data["y"]),
+            }
+        return data
 
 
 class ImageAreaSelectChallenge(BaseModel):

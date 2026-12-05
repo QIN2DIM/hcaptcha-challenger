@@ -1,7 +1,12 @@
 # -*- coding: utf-8 -*-
 import pytest
+from pydantic import ValidationError
 
-from hcaptcha_challenger.models import BoundingBoxCoordinate, ImageBinaryChallenge
+from hcaptcha_challenger.models import (
+    BoundingBoxCoordinate,
+    ImageBinaryChallenge,
+    PointCoordinate,
+)
 
 
 class TestBoundingBoxCoordinate:
@@ -131,3 +136,55 @@ class TestImageBinaryChallenge:
         log_msg = challenge.log_message
         assert '"Challenge Prompt": "Empty Test"' in log_msg
         assert '"Coordinates": "[]"' in log_msg
+
+    @pytest.mark.parametrize(
+        "raw_coord, expected_box",
+        [
+            ({"box_2d": {"row": 0, "col": 2}}, [0, 2]),
+            ({"box_2d": {"x": 1, "y": 2}}, [1, 2]),
+            ({"box_2d": [{"x": 2, "y": 1}]}, [2, 1]),
+            ({"box_2d": [{"value": 0}, {"value": 1}]}, [0, 1]),
+            ({"row": 1, "col": 0}, [1, 0]),
+            ([2, 1], [2, 1]),
+        ],
+    )
+    def test_dict_and_nested_coordinate_coercion(self, raw_coord, expected_box):
+        """Regression test for #1090: handle dict/nested coordinate payloads without TypeError."""
+        challenge = ImageBinaryChallenge(
+            challenge_prompt="Select matching tiles",
+            coordinates=[raw_coord],
+        )
+        assert challenge.coordinates[0].box_2d == expected_box
+
+    def test_point_coordinate_dict_and_list_coercion(self):
+        """Regression test for #1090: handle list or nested dict in PointCoordinate."""
+        p1 = PointCoordinate.model_validate([120, 340])
+        assert (p1.x, p1.y) == (120, 340)
+        p2 = PointCoordinate.model_validate({"x": {"value": 250}, "y": {"value": 410}})
+        assert (p2.x, p2.y) == (250, 410)
+
+    def test_incomplete_or_float_coordinates_raise_validation_error(self):
+        """Missing coordinate axes or fractional floats must raise ValidationError instead of defaulting to 0 or truncating."""
+        with pytest.raises(ValidationError):
+            PointCoordinate.model_validate({"x": 120})
+        with pytest.raises(ValidationError):
+            PointCoordinate.model_validate({"y": 340})
+        with pytest.raises(ValidationError):
+            PointCoordinate.model_validate({"x": 120.7, "y": 340})
+        with pytest.raises(ValidationError):
+            BoundingBoxCoordinate.model_validate({"box_2d": {"x": 1}})
+        with pytest.raises(ValidationError):
+            BoundingBoxCoordinate.model_validate({"row": 1})
+
+    @pytest.mark.asyncio
+    async def test_gemini_provider_safe_aclose_when_httpx_client_missing(self):
+        """Regression test for #1090: BaseApiClient.aclose should not raise AttributeError when _async_httpx_client is missing/None."""
+        from hcaptcha_challenger.tools.internal.providers.gemini import GeminiProvider
+
+        provider = GeminiProvider(api_key="test-key", model="gemini-2.5-flash")
+        client = provider.client
+        api_client = getattr(client, "_api_client", None)
+        if api_client is not None:
+            if hasattr(api_client, "_async_httpx_client"):
+                delattr(api_client, "_async_httpx_client")
+            await api_client.aclose()
