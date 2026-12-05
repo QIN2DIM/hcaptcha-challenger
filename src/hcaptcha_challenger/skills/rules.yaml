@@ -1,7 +1,33 @@
 # yaml-language-server: $schema=./rules.schema.json
+# NOTE: `triggers` within one rule are ANDed (every substring must appear in the
+# challenge prompt). Add separate rules for OR alternatives.
 version: "0.1.0"
 base_url: "https://raw.githubusercontent.com/QIN2DIM/hcaptcha-challenger/main/src/hcaptcha_challenger/skills/library"
 rules:
+  - triggers: ["screw"]
+    template: "drag_screw_joint.md"
+
+  - triggers: ["joint"]
+    template: "drag_screw_joint.md"
+
+  - triggers: ["empty cell"]
+    template: "drag_pattern_cell.md"
+
+  - triggers: ["fits the grid pattern"]
+    template: "drag_pattern_cell.md"
+
+  - triggers: ["completes the pattern"]
+    template: "drag_pattern_cell.md"
+
+  - triggers: ["complete the pattern"]
+    template: "drag_pattern_cell.md"
+
+  - triggers: ["matching outline"]
+    template: "drag_object_to_shadow_v3_cn.md"
+
+  - triggers: ["matching silhouette"]
+    template: "drag_object_to_shadow_v3_cn.md"
+
   - triggers: ["similar"]
     job_type: "image_drag_single"
     template: "drag_similar.md"
@@ -10,9 +36,28 @@ rules:
     job_type: "image_drag_single"
     template: "drag_object_to_shadow_v3_cn.md"
 
-  - triggers: ["pairs"]
+  - triggers: ["shadow"]
+    job_type: "image_drag_single"
+    template: "drag_object_to_shadow_v3_cn.md"
+
+  - triggers: ["pair"]
     job_type: "image_drag_multi"
     template: "drag_pairs.md"
+
+  - triggers: ["correct fragment"]
+    template: "drag_fragment_fit.md"
+
+  - triggers: ["missing spot"]
+    template: "drag_fragment_fit.md"
+
+  - triggers: ["matching half"]
+    template: "drag_fragment_fit.md"
+
+  - triggers: ["complete the gear"]
+    template: "drag_fragment_fit.md"
+
+  - triggers: ["complete the image"]
+    template: "drag_fragment_fit.md"
 
   - triggers: ["holes", "same number"]
     job_type: "image_label_multi_select"
@@ -21,3 +66,19 @@ rules:
   - triggers: ["Please drag the eagle to the tree it is connected to"]
     job_type: "image_drag_single"
     template: "drag_connection.md"
+
+  - triggers: ["connected to"]
+    job_type: "image_drag_single"
+    template: "drag_connection.md"
+
+  - triggers: ["pipe"]
+    job_type: "image_drag_multi"
+    template: "drag_tube_connection.md"
+
+  - triggers: ["tube"]
+    job_type: "image_drag_multi"
+    template: "drag_tube_connection.md"
+
+  - triggers: ["reach the other side"]
+    job_type: "image_drag_multi"
+    template: "drag_tube_connection.md"
