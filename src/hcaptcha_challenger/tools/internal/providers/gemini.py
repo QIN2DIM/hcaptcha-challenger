@@ -6,6 +6,7 @@ This provider wraps the google-genai SDK to provide image-based content generati
 """
 
 import asyncio
+from contextlib import suppress
 import json
 from pathlib import Path
 from typing import List, Type, TypeVar, cast
@@ -64,7 +65,7 @@ class GeminiProvider:
                 if callable(orig_aclose):
 
                     async def _safe_aclose() -> None:
-                        if getattr(api_client, "_async_httpx_client", None) is not None:
+                        with suppress(AttributeError):
                             await orig_aclose()
 
                     setattr(api_client, "aclose", _safe_aclose)

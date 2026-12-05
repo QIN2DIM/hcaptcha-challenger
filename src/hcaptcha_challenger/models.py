@@ -294,14 +294,22 @@ class ChallengeRouterResult(BaseModel):
     challenge_type: ChallengeTypeEnum
 
 
-def _coerce_int(val: Any) -> int:
+def _coerce_coord_value(val: Any) -> Any:
     if isinstance(val, dict):
         for k in ("value", "val", "coord", "x", "y", "row", "col"):
             if k in val:
-                return int(val[k])
+                return val[k]
         if len(val) == 1:
-            return int(next(iter(val.values())))
-    return int(val)
+            return next(iter(val.values()))
+    return val
+
+
+def _extract_2d_pair(mapping: dict) -> list[Any] | None:
+    if "row" in mapping and "col" in mapping:
+        return [_coerce_coord_value(mapping["row"]), _coerce_coord_value(mapping["col"])]
+    if "x" in mapping and "y" in mapping:
+        return [_coerce_coord_value(mapping["x"]), _coerce_coord_value(mapping["y"])]
+    return None
 
 
 class BoundingBoxCoordinate(BaseModel):
@@ -315,25 +323,24 @@ class BoundingBoxCoordinate(BaseModel):
     @classmethod
     def _normalize_box_2d_input(cls, data: Any) -> Any:
         if isinstance(data, (list, tuple)) and len(data) == 2:
-            return {"box_2d": [_coerce_int(data[0]), _coerce_int(data[1])]}
+            return {"box_2d": [_coerce_coord_value(data[0]), _coerce_coord_value(data[1])]}
         if isinstance(data, dict):
             raw = data.get("box_2d")
             if isinstance(raw, dict):
-                r = raw.get("row", raw.get("x", raw.get("y", 0)))
-                c = raw.get("col", raw.get("y", raw.get("x", 0)))
-                return {"box_2d": [_coerce_int(r), _coerce_int(c)]}
+                pair = _extract_2d_pair(raw)
+                if pair is not None:
+                    return {"box_2d": pair}
             if isinstance(raw, (list, tuple)):
                 if len(raw) == 1 and isinstance(raw[0], dict):
-                    d0 = raw[0]
-                    r = d0.get("row", d0.get("x", 0))
-                    c = d0.get("col", d0.get("y", 0))
-                    return {"box_2d": [_coerce_int(r), _coerce_int(c)]}
+                    pair = _extract_2d_pair(raw[0])
+                    if pair is not None:
+                        return {"box_2d": pair}
                 if len(raw) == 2:
-                    return {"box_2d": [_coerce_int(raw[0]), _coerce_int(raw[1])]}
-            if "box_2d" not in data and ("row" in data or "x" in data):
-                r = data.get("row", data.get("x", 0))
-                c = data.get("col", data.get("y", 0))
-                return {"box_2d": [_coerce_int(r), _coerce_int(c)]}
+                    return {"box_2d": [_coerce_coord_value(raw[0]), _coerce_coord_value(raw[1])]}
+            if "box_2d" not in data:
+                pair = _extract_2d_pair(data)
+                if pair is not None:
+                    return {"box_2d": pair}
         return data
 
     def model_post_init(self, context: Any, /) -> None:
@@ -413,11 +420,11 @@ class PointCoordinate(BaseModel):
     @classmethod
     def _normalize_point_input(cls, data: Any) -> Any:
         if isinstance(data, (list, tuple)) and len(data) == 2:
-            return {"x": _coerce_int(data[0]), "y": _coerce_int(data[1])}
-        if isinstance(data, dict) and ("x" in data or "y" in data):
+            return {"x": _coerce_coord_value(data[0]), "y": _coerce_coord_value(data[1])}
+        if isinstance(data, dict) and "x" in data and "y" in data:
             return {
-                "x": _coerce_int(data.get("x", 0)),
-                "y": _coerce_int(data.get("y", 0)),
+                "x": _coerce_coord_value(data["x"]),
+                "y": _coerce_coord_value(data["y"]),
             }
         return data
 

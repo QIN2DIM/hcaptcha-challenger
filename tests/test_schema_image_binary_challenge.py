@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import pytest
+from pydantic import ValidationError
 
 from hcaptcha_challenger.models import (
     BoundingBoxCoordinate,
@@ -161,6 +162,19 @@ class TestImageBinaryChallenge:
         assert (p1.x, p1.y) == (120, 340)
         p2 = PointCoordinate.model_validate({"x": {"value": 250}, "y": {"value": 410}})
         assert (p2.x, p2.y) == (250, 410)
+
+    def test_incomplete_or_float_coordinates_raise_validation_error(self):
+        """Missing coordinate axes or fractional floats must raise ValidationError instead of defaulting to 0 or truncating."""
+        with pytest.raises(ValidationError):
+            PointCoordinate.model_validate({"x": 120})
+        with pytest.raises(ValidationError):
+            PointCoordinate.model_validate({"y": 340})
+        with pytest.raises(ValidationError):
+            PointCoordinate.model_validate({"x": 120.7, "y": 340})
+        with pytest.raises(ValidationError):
+            BoundingBoxCoordinate.model_validate({"box_2d": {"x": 1}})
+        with pytest.raises(ValidationError):
+            BoundingBoxCoordinate.model_validate({"row": 1})
 
     @pytest.mark.asyncio
     async def test_gemini_provider_safe_aclose_when_httpx_client_missing(self):
