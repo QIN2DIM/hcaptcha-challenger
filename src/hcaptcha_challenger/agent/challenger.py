@@ -307,8 +307,18 @@ class RoboticArm:
         self.captcha_payload: CaptchaPayload | None = None
         self._challenge_prompt: str | None = None
 
-        self._checkbox_selector = "//iframe[contains(@src,'hcaptcha.com/captcha/') and contains(@src, 'frame=checkbox')]"
-        self._challenge_selector = "//iframe[contains(@src,'hcaptcha.com/captcha/') and contains(@src, 'frame=challenge')]"
+        self._checkbox_selector = (
+            "//iframe[(starts-with(@src,'https://newassets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://assets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://hcaptcha.com/captcha/')) "
+            "and contains(@src, 'frame=checkbox')]"
+        )
+        self._challenge_selector = (
+            "//iframe[(starts-with(@src,'https://newassets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://assets.hcaptcha.com/captcha/') "
+            "or starts-with(@src,'https://hcaptcha.com/captcha/')) "
+            "and contains(@src, 'frame=challenge')]"
+        )
 
     @property
     def checkbox_selector(self) -> str:
@@ -319,8 +329,8 @@ class RoboticArm:
         return self._challenge_selector
 
     @staticmethod
-    def _is_hcaptcha_challenge_url(url: str) -> bool:
-        if "frame=challenge" not in url:
+    def _is_hcaptcha_frame_url(url: str, frame_kind: str) -> bool:
+        if f"frame={frame_kind}" not in url:
             return False
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
@@ -329,6 +339,14 @@ class RoboticArm:
             and (host == "hcaptcha.com" or host.endswith(".hcaptcha.com"))
             and parsed.path.startswith("/captcha/")
         )
+
+    @classmethod
+    def _is_hcaptcha_challenge_url(cls, url: str) -> bool:
+        return cls._is_hcaptcha_frame_url(url, "challenge")
+
+    @classmethod
+    def _is_hcaptcha_checkbox_url(cls, url: str) -> bool:
+        return cls._is_hcaptcha_frame_url(url, "checkbox")
 
     async def get_challenge_frame_locator(self) -> Frame | None:
         for _ in range(6):
@@ -412,6 +430,13 @@ class RoboticArm:
         await self.page.mouse.click(center_x, center_y, delay=150)
 
     async def click_checkbox(self):
+        for frame in self.page.frames:
+            if self._is_hcaptcha_checkbox_url(frame.url):
+                checkbox_element = frame.locator("//div[@id='checkbox']")
+                with suppress(Exception):
+                    if await checkbox_element.is_visible():
+                        await self.click_by_mouse(checkbox_element)
+                        return
         checkbox_frame = self.page.frame_locator(self.checkbox_selector)
         checkbox_element = checkbox_frame.locator("//div[@id='checkbox']")
         await self.click_by_mouse(checkbox_element)
